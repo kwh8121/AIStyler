@@ -49,11 +49,20 @@ VITE_USE_MOCK_API=true npm run dev   # 백엔드 없이 src/mock/* 응답 사용
 - `SEO`: 교정 대신 `service.gpt_generate_title`로 편집 제목 + SEO 제목 최대 3개 생성
 
 ### 교정 엔진 (설정 플래그로 선택)
-`app/articles/router.py`의 `/correct/stream`은 `GPT5_V2_ENABLED`가 true면 `services/gpt5v2_correction.call_gpt5v2_correction_stream`을, 아니면 `service.call_ai_correction_stream`(→ `USE_OPENAI`/`USE_GEMINI`/`USE_AI_SERVER` 순 분기)을 사용한다. 엔진별 전용 엔드포인트(`/correct/openai-stream`, `/correct/gemini-stream`, `/correct/gpt5v2-stream`)도 있다. 운영(docker-compose)은 GPT-5 v2가 기본.
+엔드포인트 이름이 엔진을 보장하지 않는다. `app/articles/router.py` 기준:
+
+| 엔드포인트 | 엔진 |
+|---|---|
+| `/correct/stream` (프론트 기본) | `GPT5_V2_ENABLED`면 v2, 아니면 `service.call_ai_correction_stream`(→ `USE_OPENAI`/`USE_GEMINI`/`USE_AI_SERVER` 순 분기) |
+| `/correct/openai-stream` | `GPT5_V2_ENABLED`면 **v2**, 아니면 `services/openai_correction`(v1) |
+| `/correct/gpt5v2-stream` | 항상 v2 |
+| `/correct/gemini-stream` | 항상 `services/gemini_correction` (v2 미사용) |
+
+v2는 모두 `services/gpt5v2_correction.call_gpt5v2_correction_stream`을 거친다. docker-compose는 `GPT5_V2_ENABLED=true`로 설정한다.
 
 **GPT-5 v2 파이프라인** (`services/gpt5v2/`, 핵심 로직):
 - `AIStylerGPT5Sentence.correct_article` (`ai_styler_gpt5.py`): 텍스트를 `[TITLE]…[/TITLE][BODY]…[/BODY][CAPTION]…[/CAPTION]` 태그로 감싸 컴포넌트 추출 → 문장 분할/번호 부여(T1, B3 등 sentence_id) → LLM 위반 검출 + 교정 → 로컬 약어·A42 등 강제 규칙 적용 → **`RuleBasedCorrector`(정규식) 후처리** → 정규식 교정을 sentence_id로 역매핑.
-- `AIStylerGPT5_3Experts`가 이를 상속하며 `GPT5_V2_USE_EXPERT_SPLIT=true`면 본문 3개/캡션 2개 expert 그룹(`body_expert_groups.json`, `caption_expert_groups.json`)으로 병렬 검출. styler는 `_get_styler_v2()`에서 프로세스 단위 싱글턴.
+- v2 styler는 항상 `AIStylerGPT5_3Experts`(위 클래스를 상속)이며 `_get_styler_v2()`가 프로세스 단위 싱글턴으로 만든다. Expert 분리는 **엔드포인트와 무관한 전역 설정** `GPT5_V2_USE_EXPERT_SPLIT` 하나로 결정된다. true면 본문 3개/캡션 2개 expert 그룹(`body_expert_groups.json`, `caption_expert_groups.json`)으로 병렬 검출하고, false(기본값: `config.py`, `.env.example`)면 부모 클래스의 단일 호출 검출을 쓴다. 코드 주석의 "기본 True"는 실제와 다르고, "2-Expert Caption Detection 모드 활성화" 로그는 분리가 꺼져 있어도 찍히니 로그로 판단하지 말 것.
 - 모델 이름이 gemini 계열이면 같은 클래스가 Gemini로 호출한다(`_use_gemini`).
 
 **스타일 규칙 소스가 둘로 나뉘어 있음 — 규칙 수정 시 주의:**
